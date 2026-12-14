@@ -1,0 +1,1310 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#0b1830">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>シャーク・クライム</title>
+<meta name="claude:search" content="縦画面のエンドレス・ハイパーカジュアルゲーム。光った安全な足場がカップ当てのようにシャッフルされるのを目で追い、クラゲを避けて指で線を描いて登る。迫る水と飛びかかるサメから逃げ、何段登れるかを競う。海・岩場・空・宇宙と背景が変わるCanvasゲーム。">
+<meta name="description" content="光った足場を目で追え。線を描いて登れ。サメが来る。スマホのブラウザですぐ遊べる縦画面ゲーム。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="シャーク・クライム">
+<meta property="og:description" content="光った足場を目で追え。線を描いて登れ。サメが来る。何段登れるか挑戦！">
+<meta property="og:url" content="https://ktro5296.github.io/shark-climb/">
+<meta property="og:image" content="https://ktro5296.github.io/shark-climb/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="シャーク・クライム">
+<meta name="twitter:description" content="光った足場を目で追え。線を描いて登れ。サメが来る。何段登れるか挑戦！">
+<meta name="twitter:image" content="https://ktro5296.github.io/shark-climb/og.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1a33'/%3E%3Cpath d='M32 8 22 30h20z' fill='%236f8aa3'/%3E%3Cellipse cx='32' cy='38' rx='20' ry='18' fill='%237891a9'/%3E%3Cellipse cx='32' cy='42' rx='13' ry='8' fill='%234e0b17'/%3E%3Cpath d='M20 38l3 5 3-5 3 5 3-5 3 5 3-5 3 5 3-5z' fill='%23fff'/%3E%3Ccircle cx='22' cy='30' r='3' fill='%23000'/%3E%3Ccircle cx='42' cy='30' r='3' fill='%23000'/%3E%3C/svg%3E">
+<style>
+  html,body{margin:0;height:100%;background:#050b16;overflow:hidden;overscroll-behavior:none;
+    touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+  canvas{display:block;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+'use strict';
+
+/* =====================================================================
+   難易度設定 ― 調整はここだけ触ればOK
+   目標: 初見は5段前後 / 数回で10段超え / 慣れた人で20〜30段
+   ===================================================================== */
+const CONFIG = {
+  water: {
+    startGap: 170,     // 開始時の「水面〜キャラの足元」の距離(px)。1段 = 165px
+    base: 27,          // 0段目の水位上昇速度(px/秒) ※旧版18の約1.5倍
+    perStep: 1.8,      // 1段登るごとの加速(px/秒)
+    max: 80,           // 上昇速度の上限(px/秒)
+    catchupGap: 190,   // 水面がこれ以上離れたら追い上げる(px)
+    catchupK: 90,      // 追い上げの強さ(小さいほど強い)
+  },
+  reveal: { base: 0.9, perStep: -0.02, min: 0.45 },   // 安全な足場が光る時間(秒)
+  // 段数ごとの基本難易度(upTo段目まで適用)。swaps/jelliesは[最小,最大]
+  tiers: [
+    { upTo: 3,  swaps: [1, 1], swapDur: 0.62, jellies: [0, 0], jellySpeed: 0  },  // 1〜3段
+    { upTo: 7,  swaps: [2, 3], swapDur: 0.42, jellies: [1, 2], jellySpeed: 0  },  // 4〜7段 (止まったクラゲ)
+    { upTo: 15, swaps: [4, 4], swapDur: 0.30, jellies: [2, 3], jellySpeed: 45 },  // 8〜15段 (左右に動くクラゲ)
+  ],
+  // 16段以降: 1段ごとに少しずつ上げる(すべて上限つき)
+  endless: {
+    swapDurPerStep: -0.006, swapDurMin: 0.18,   // 1回の入れ替え時間(秒)。小さいほど速い
+    swapsAddEvery: 6,       swapsMax: 6,        // 何段ごとにシャッフル回数+1 / 上限
+    jellySpeedPerStep: 3,   jellySpeedMax: 115, // クラゲの速さ(px/秒)
+    jelliesAddEvery: 10,    jelliesMax: 4,      // 何段ごとにクラゲ+1 / 上限
+  },
+  breather: { every: 5, swaps: 1, swapDurMin: 0.45 }, // 5段ごとの息抜き段: クラゲなし・シャッフル1回
+  shark: {
+    firstDelay: 3.5,                                          // 開始から最初のジャンプまで(秒)
+    interval: 4.8, intervalPerStep: -0.1, intervalMin: 2.0,   // 飛ぶ間隔(秒)
+    warn: 0.95, warnPerStep: -0.012, warnMin: 0.55,           // 飛ぶ前の泡の予兆(秒)
+    height: 70, heightPerStep: 1.5, heightMax: 115,           // 水面から届く高さ(px)
+    jumpTime: 0.9,                                            // 飛び上がって戻るまで(秒)
+    reachX: 85,                                               // 横方向に届く範囲(px)
+  },
+  climb: { speed: 560, curvePenalty: 1.6 },   // 登る速さ / 曲がった線のペナルティ
+  jelly: { radius: 16 },                      // クラゲの当たり判定の半径
+};
+
+/* ========== 画面・座標系 ========== */
+const cvs = document.getElementById('c');
+const ctx = cvs.getContext('2d');
+const LW = 400;                 // 論理幅(固定)
+let LH = 720, scale = 1, offX = 0, offY = 0, dpr = 1, VW = 0, VH = 0;
+
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 3);
+  VW = window.innerWidth; VH = window.innerHeight;
+  cvs.width = Math.round(VW * dpr); cvs.height = Math.round(VH * dpr);
+  cvs.style.width = VW + 'px'; cvs.style.height = VH + 'px';
+  LH = Math.max(640, Math.min(900, LW * VH / VW));
+  scale = Math.min(VW / LW, VH / LH);
+  offX = (VW - LW * scale) / 2; offY = (VH - LH * scale) / 2;
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* ========== 定数・ユーティリティ ========== */
+const GAP = 165, PW = 94, PH = 16, ANCHOR = 0.70;
+const LANES = [72, 200, 328];
+const rnd = (a, b) => a + Math.random() * (b - a);
+const rndInt = ([a, b]) => a + Math.floor(Math.random() * (b - a + 1));
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const mixc = (a, b, t) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * clamp(t, 0, 1))).join(',')})`;
+const dist = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
+const easeOut = t => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+const easeInOut = t => { t = clamp(t, 0, 1); return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; };
+const FONT = 'system-ui,-apple-system,"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+function segDist(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+  const t = l2 ? clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / l2, 0, 1) : 0;
+  return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
+}
+
+/* ========== 段数 → 難易度パラメータ ========== */
+function stepParams(step) {
+  const tier = CONFIG.tiers.find(t => step <= t.upTo);
+  let swaps, swapDur, jellies, jellySpeed;
+  if (tier) {
+    swaps = rndInt(tier.swaps); swapDur = tier.swapDur; jellies = rndInt(tier.jellies); jellySpeed = tier.jellySpeed;
+  } else {
+    const E = CONFIG.endless, last = CONFIG.tiers[CONFIG.tiers.length - 1];
+    const k = step - last.upTo;
+    swaps = Math.min(E.swapsMax, last.swaps[1] + Math.floor(k / E.swapsAddEvery));
+    swapDur = Math.max(E.swapDurMin, last.swapDur + E.swapDurPerStep * k);
+    jellies = rndInt([last.jellies[0], Math.min(E.jelliesMax, last.jellies[1] + Math.floor(k / E.jelliesAddEvery))]);
+    jellySpeed = Math.min(E.jellySpeedMax, last.jellySpeed + E.jellySpeedPerStep * k);
+  }
+  const breather = step % CONFIG.breather.every === 0;
+  if (breather) { swaps = CONFIG.breather.swaps; jellies = 0; swapDur = Math.max(swapDur, CONFIG.breather.swapDurMin); }
+  const R = CONFIG.reveal;
+  const reveal = Math.max(R.min, R.base + R.perStep * (step - 1));
+  return { swaps, swapDur, jellies, jellySpeed, reveal, breather };
+}
+function waterSpeed(c) { const W = CONFIG.water; return Math.min(W.max, W.base + W.perStep * c); }
+function sharkParams(c) {
+  const S = CONFIG.shark;
+  return {
+    interval: Math.max(S.intervalMin, S.interval + S.intervalPerStep * c),
+    warn: Math.max(S.warnMin, S.warn + S.warnPerStep * c),
+    height: Math.min(S.heightMax, S.height + S.heightPerStep * c),
+  };
+}
+
+/* ========== 背景ゾーン(10段ごと) ========== */
+const ZONES = [
+  { name: '海',   top: [18, 52, 96],   bot: [8, 24, 50],   deco: 'sea' },
+  { name: '岩場', top: [84, 60, 46],   bot: [30, 20, 16],  deco: 'rock' },
+  { name: '空',   top: [64, 146, 222], bot: [168, 212, 245], deco: 'sky' },
+  { name: '宇宙', top: [6, 4, 22],     bot: [28, 12, 62],  deco: 'space' },
+  { name: '銀河', top: [52, 10, 70],   bot: [8, 2, 26],    deco: 'galaxy' },
+];
+const zoneOf = c => Math.min(Math.floor(c / 10), ZONES.length - 1);
+
+/* ========== サウンド (Web Audio API で生成) ========== */
+let AC = null, master = null, noiseBuf = null, fxIn = null;
+function audioInit() {
+  try {
+    if (!AC) {
+      AC = new (window.AudioContext || window.webkitAudioContext)();
+      master = AC.createGain(); master.gain.value = 0.55; master.connect(AC.destination);
+      // エコー(ホールっぽい残響)。キュイン音やファンファーレに薄くかける
+      fxIn = AC.createGain();
+      const dl = AC.createDelay(1); dl.delayTime.value = 0.17;
+      const fb = AC.createGain(); fb.gain.value = 0.33;
+      const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3200;
+      const wet = AC.createGain(); wet.gain.value = 0.4;
+      fxIn.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dl); lp.connect(wet); wet.connect(master);
+      noiseBuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    if (AC.state === 'suspended') AC.resume();
+  } catch (e) { AC = null; }
+}
+function tone(freq, dur, type = 'sine', vol = 0.3, slideTo = 0, delay = 0, send = 0) {
+  if (!AC) return;
+  const t = AC.currentTime + delay;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(freq, t);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.03);
+  if (send && fxIn) { const sg = AC.createGain(); sg.gain.value = send; g.connect(sg); sg.connect(fxIn); }
+}
+// キュイン音: 2本の矩形波が一気に駆け上がり、ビブラートで鳴り続ける
+function kyuin(len = 0.45, vol = 0.1, top = 2600, delay = 0) {
+  if (!AC) return;
+  const t = AC.currentTime + delay;
+  const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 500;
+  const g = AC.createGain();
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.02);
+  g.gain.setValueAtTime(vol, t + len * 0.6); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+  hp.connect(g); g.connect(master);
+  const sg = AC.createGain(); sg.gain.value = 0.6; g.connect(sg); sg.connect(fxIn);
+  const lfo = AC.createOscillator(); lfo.frequency.value = 28;
+  const lg = AC.createGain(); lg.gain.value = top * 0.03; lfo.connect(lg);
+  for (const det of [-12, 12]) {
+    const o = AC.createOscillator(); o.type = 'square'; o.detune.value = det;
+    o.frequency.setValueAtTime(top * 0.22, t); o.frequency.exponentialRampToValueAtTime(top, t + 0.11);
+    lg.connect(o.frequency); o.connect(hp); o.start(t); o.stop(t + len + 0.05);
+  }
+  lfo.start(t); lfo.stop(t + len + 0.05);
+}
+function boom(v = 0.5, delay = 0) { tone(150, 0.6, 'sine', v, 35, delay); noise(0.35, v * 0.8, 260, 'lowpass', delay); }
+function sparkle(n = 8, delay = 0) {
+  const sc = [1568, 1760, 2093, 2349, 2637, 3136];
+  for (let i = 0; i < n; i++) tone(sc[Math.floor(Math.random() * sc.length)], 0.12, 'triangle', 0.06, 0, delay + i * 0.045, 0.6);
+}
+function fanfare(delay = 0) {
+  const prog = [[523, 659, 784], [587, 740, 880], [659, 831, 988], [784, 988, 1175, 1568]];
+  prog.forEach((ch, i) => {
+    const d = i === prog.length - 1 ? 0.95 : 0.13;
+    ch.forEach(f => { tone(f, d, 'sawtooth', 0.04, 0, delay + i * 0.13, 0.5); tone(f * 2, d, 'triangle', 0.03, 0, delay + i * 0.13, 0.4); });
+  });
+}
+const SCALE = [523, 587, 659, 784, 880];   // ペンタトニック: コンボごとに音が上がる
+function noise(dur, vol, freq, ftype = 'lowpass', delay = 0) {
+  if (!AC) return;
+  const t = AC.currentTime + delay;
+  const src = AC.createBufferSource(); src.buffer = noiseBuf;
+  const f = AC.createBiquadFilter(); f.type = ftype; f.frequency.value = freq;
+  const g = AC.createGain();
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(f); f.connect(g); g.connect(master);
+  src.start(t, Math.random()); src.stop(t + dur + 0.03);
+}
+const sfx = {
+  start()   { tone(520, 0.05, 'triangle', 0.12); },
+  tick(n)   { tone(420 + (n % 8) * 45, 0.035, 'triangle', 0.06); },
+  invalid() { tone(180, 0.2, 'square', 0.12, 110); },
+  climb()   { tone(380, 0.14, 'triangle', 0.18, 760); tone(760, 0.08, 'sine', 0.1, 0, 0.1); },
+  land()    { noise(0.08, 0.35, 900); tone(240, 0.12, 'sine', 0.3, 120); },
+  nice()    { tone(880, 0.08, 'sine', 0.15); tone(1320, 0.12, 'sine', 0.15, 0, 0.07); },
+  crack()   { noise(0.45, 0.6, 1800); tone(260, 0.45, 'sawtooth', 0.15, 50); },
+  splash()  { noise(0.5, 0.5, 1100); },
+  snap()    { noise(0.07, 0.3, 2500, 'highpass'); tone(170, 0.07, 'square', 0.12, 80); },
+  chomp()   { noise(0.3, 0.8, 500); tone(130, 0.35, 'square', 0.3, 35); tone(90, 0.4, 'sawtooth', 0.2, 30, 0.05); },
+  heart(k)  { tone(62, 0.13, 'sine', 0.35 + 0.3 * k, 40); tone(55, 0.13, 'sine', 0.25 + 0.3 * k, 38, 0.17); },
+  lose()    { [392, 330, 262, 196].forEach((f, i) => tone(f, 0.22, 'triangle', 0.18, 0, 0.5 + i * 0.16)); },
+  reveal()  { tone(1047, 0.18, 'sine', 0.2); tone(1568, 0.25, 'sine', 0.16, 0, 0.08); },
+  swap()    { noise(0.12, 0.18, 1600, 'bandpass'); tone(260, 0.12, 'triangle', 0.08, 520); },
+  ready()   { tone(660, 0.07, 'triangle', 0.14); tone(990, 0.1, 'triangle', 0.14, 0, 0.06); },
+  zap()     { tone(1200, 0.16, 'square', 0.1, 180); noise(0.14, 0.3, 3200, 'highpass'); },
+  bubble()  { tone(rnd(380, 900), 0.05, 'sine', 0.12, rnd(900, 1400)); },
+  jump()    { noise(0.35, 0.5, 900); tone(140, 0.3, 'sawtooth', 0.14, 420); },
+  record()  { [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => tone(f, i === 6 ? 0.5 : 0.16, 'triangle', 0.22, 0, i * 0.11)); },
+  zone()    { [392, 523, 659, 784].forEach((f, i) => tone(f, 0.3, 'sine', 0.14, 0, i * 0.09)); },
+  success(c) { // 正解音: コンボが続くほど音程が上がる(短く控えめ)
+    const i = c - 1, f = SCALE[i % 5] * Math.pow(2, Math.floor(i / 5) % 3), tr = tierOf(c);
+    tone(f, 0.09, 'triangle', 0.2, 0, 0, 0.3); tone(f * 1.5, 0.18, 'triangle', 0.18, 0, 0.07, 0.4);
+    void tr;
+  },
+  cutin(tr) { // カットイン: ドン! + キュイン + (金以上で)ファンファーレ
+    boom(0.3 + 0.08 * tr); kyuin(0.5 + 0.1 * tr, 0.07 + 0.015 * tr, 2000 + 250 * tr, 0.02);
+    if (tr >= 3) fanfare(0.12);
+    if (tr >= 4) { sparkle(16, 0.2); kyuin(0.9, 0.1, 3200, 0.4); }
+  },
+  roll(dur) { // ドラムロール(加速)
+    let t = 0, iv = 0.08;
+    while (t < dur) { noise(0.04, 0.2, 1800, 'bandpass', t); t += iv; iv = Math.max(0.025, iv * 0.88); }
+  },
+  comboBreak() { tone(700, 0.45, 'sawtooth', 0.07, 110); },
+  dodge()   { noise(0.25, 0.3, 4000, 'highpass'); tone(1800, 0.25, 'sine', 0.12, 500, 0, 0.5); },
+};
+
+/* ========== ゲーム状態 ========== */
+let state = 'title', stateT = 0, time = 0;
+let cur = 0;                    // 登った段数(記録)
+let stage = null;               // 次に登る段(シャッフル・クラゲを含む)
+let past = [];                  // 登り終えた段(表示用)
+let P = { x: 200, y: 0, vy: 0, vis: true };
+let camY = 0, camTarget = 0, water = 0;
+let path = null, drawing = false, ghost = null, climb = null, pointerId = null, tickN = 0, tickD = 0;
+let parts = [], texts = [];
+let combo = 0, maxCombo = 0;
+// 演出: フラッシュ / ヒットストップ / スロー / ズーム / カットイン
+const fx = { flash: 0, flashCol: '255,255,255', hitstop: 0, slow: 0, zoom: 0, cutin: null };
+// 盛り上がりの色の段階: 青 → 緑 → 赤 → 金 → 虹
+const TIER_COL = ['#5ec8ff', '#5dff8a', '#ff4d5e', '#ffd23a', '#ffffff'];
+const TIER_RGB = ['94,200,255', '93,255,138', '255,77,94', '255,210,58', '255,255,255'];
+function tierOf(c) { return c >= 12 ? 4 : c >= 8 ? 3 : c >= 5 ? 2 : c >= 3 ? 1 : 0; }
+let shark = null;
+let hb = 0, shake = 0, deathKind = '', lastResult = 0;
+let best = 0, runBest = 0, recordFx = false, newRecord = false;
+let bgFrom = 0, bgTo = 0, bgT = 1;
+try { best = parseInt(localStorage.getItem('sharkclimb_best_steps') || '0', 10) || 0; } catch (_) {}
+function saveBest() { try { localStorage.setItem('sharkclimb_best_steps', String(best)); } catch (_) {} }
+const stars = Array.from({ length: 70 }, () => ({ x: Math.random() * LW, y: Math.random(), r: rnd(0.6, 1.9), p: rnd(0, 6) }));
+const clouds = Array.from({ length: 7 }, (_, i) => ({ x: rnd(0, LW), y: i / 7, s: rnd(0.7, 1.4), v: rnd(4, 12) }));
+
+/* ========== 段の生成(シャッフル・クラゲ) ========== */
+function makeStage(step) {
+  const p = stepParams(step);
+  const y = -step * GAP;
+  const safe = Math.floor(Math.random() * 3);
+  const plats = [0, 1, 2].map(s => ({ slot: s, x: LANES[s], y, w: PW, danger: s !== safe, broken: false }));
+  // 入れ替え手順。半分以上は安全な足場を動かす(カップ当て)
+  const swaps = [];
+  let safeSlot = safe;
+  for (let i = 0; i < p.swaps; i++) {
+    let a, b;
+    if (Math.random() < 0.65) { a = safeSlot; do { b = Math.floor(Math.random() * 3); } while (b === a); }
+    else { a = Math.floor(Math.random() * 3); do { b = Math.floor(Math.random() * 3); } while (b === a); }
+    if (safeSlot === a) safeSlot = b; else if (safeSlot === b) safeSlot = a;
+    swaps.push([a, b]);
+  }
+  return { step, y, p, plats, swaps, swapIdx: 0, phase: 'wait', t: 0, jellies: makeJellies(p, y), minGap: 1e9 };
+}
+
+function makeJellies(p, nextY) {
+  const list = [];
+  const top = nextY + 34, bottom = P.y - 48;     // キャラと次の段の間
+  const start = { x: P.x, y: P.y - 16 };
+  for (let n = 0; n < p.jellies; n++) {
+    for (let tries = 0; tries < 40; tries++) {
+      const j = { x: rnd(44, LW - 44), y: rnd(top, bottom), ph: rnd(0, 6), flash: 0,
+        vx: p.jellySpeed ? p.jellySpeed * (Math.random() < 0.5 ? -1 : 1) : 0 };
+      if (dist(j, start) < 64) continue;
+      if (list.some(o => Math.abs(o.x - j.x) < 78)) continue;
+      list.push(j); break;
+    }
+  }
+  return list;
+}
+
+const START = Math.max(0, parseInt(new URLSearchParams(location.search).get('start'), 10) || 0); // 確認用: ?start=12 で12段目から
+function reset(go) {
+  cur = START; P = { x: 200, y: -cur * GAP, vy: 0, vis: true };
+  camY = camTarget = P.y - LH * ANCHOR;
+  water = P.y + CONFIG.water.startGap; path = null; drawing = false; ghost = null; climb = null;
+  parts = []; texts = []; fx.cutin = null; fx.flash = fx.hitstop = fx.slow = fx.zoom = 0; combo = 0; maxCombo = 0;
+  past = cur ? [{ plats: [{ x: 200, y: P.y, w: PW, danger: false, broken: false }] }] : [];
+  shark = { x: 200, snap: 0, snapCD: 2.5, leap: null, finPh: 0, jump: null, jumpCD: CONFIG.shark.firstDelay, bubT: 0 };
+  time = 0; hb = 0; shake = 0;
+  runBest = best; recordFx = false; newRecord = false;
+  bgFrom = bgTo = zoneOf(cur); bgT = 1;
+  stage = makeStage(cur + 1);
+  state = go ? 'play' : 'title'; stateT = 0;
+}
+
+function updStage(dt) {
+  const s = stage;
+  s.t += dt;
+  if (s.phase === 'wait') {
+    if (s.t >= 0.25) { s.phase = 'reveal'; s.t = 0; sfx.reveal(); }
+  } else if (s.phase === 'reveal') {
+    if (s.t >= s.p.reveal) { s.phase = 'shuffle'; s.t = 0; s.swapIdx = 0; if (s.swaps.length) sfx.swap(); else s.phase = 'ready'; }
+  } else if (s.phase === 'shuffle') {
+    const [a, b] = s.swaps[s.swapIdx];
+    const pa = s.plats.find(q => q.slot === a), pb = s.plats.find(q => q.slot === b);
+    const k = s.t / s.p.swapDur, e = easeInOut(k);
+    pa.x = lerp(LANES[a], LANES[b], e); pa.y = s.y - Math.sin(Math.PI * e) * 34;
+    pb.x = lerp(LANES[b], LANES[a], e); pb.y = s.y + Math.sin(Math.PI * e) * 24;
+    if (k >= 1) {
+      pa.slot = b; pb.slot = a;
+      for (const q of s.plats) { q.x = LANES[q.slot]; q.y = s.y; }
+      s.swapIdx++; s.t = 0;
+      if (s.swapIdx >= s.swaps.length) { s.phase = 'ready'; sfx.ready(); }
+      else sfx.swap();
+    }
+  }
+  for (const j of s.jellies) {
+    if (j.vx) { j.x += j.vx * dt; if (j.x < 34) { j.x = 34; j.vx *= -1; } if (j.x > LW - 34) { j.x = LW - 34; j.vx *= -1; } }
+    if (j.flash > 0) j.flash -= dt;
+  }
+}
+
+function closeness() {
+  const gap = water - P.y;
+  return clamp(1 - (gap - 8) / 240, 0, 1);
+}
+
+/* ========== 線の判定 ========== */
+function inBox(p, pl) {
+  return Math.abs(p.x - pl.x) <= pl.w / 2 + 12 && p.y >= pl.y - 36 && p.y <= pl.y + PH + 20;
+}
+function findTarget(pts) {
+  if (!stage || stage.phase !== 'ready' || pts.length < 2) return null;
+  const plats = stage.plats;
+  const end = pts[pts.length - 1];
+  const endPl = plats.find(pl => inBox(end, pl));
+  if (endPl) {
+    for (let i = 1; i < pts.length; i++) if (inBox(pts[i], endPl)) return { plat: endPl, idx: i };
+  }
+  for (let i = 1; i < pts.length; i++) for (const pl of plats) if (inBox(pts[i], pl)) return { plat: pl, idx: i };
+  return null;
+}
+function hitJelly(a, b) {
+  const r = CONFIG.jelly.radius;
+  for (const j of stage.jellies) {
+    if (segDist({ x: j.x, y: j.y }, a, b) < r || segDist({ x: j.x, y: j.y + 14 }, a, b) < r - 4) return j;
+  }
+  return null;
+}
+function polyLen(pts) { let L = 0; for (let i = 1; i < pts.length; i++) L += dist(pts[i - 1], pts[i]); return L; }
+function pointAt(pts, s) {
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], l = dist(a, b);
+    if (s <= l) { const k = l ? s / l : 0; return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, i }; }
+    s -= l;
+  }
+  const e = pts[pts.length - 1]; return { x: e.x, y: e.y, i: pts.length - 1 };
+}
+
+/* ========== 入力 (Pointer Events: タッチ/マウス共通) ========== */
+function toL(e) { return { x: (e.clientX - offX) / scale, y: (e.clientY - offY) / scale }; }
+
+cvs.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  audioInit();
+  if (state === 'title') { reset(true); return; }
+  if (state === 'over') { if (stateT > 0.45) reset(true); return; }
+  if (state !== 'play' || climb || drawing) return;
+  const p = toL(e);
+  if (stage.phase !== 'ready') {
+    addText(stage.phase === 'shuffle' ? 'シャッフル中！' : 'よく見て！', p.x, p.y + camY, '#ffe066', 17);
+    return;
+  }
+  const pc = { x: P.x, y: P.y - 16 - camY };
+  if (dist(p, pc) > 70) {
+    addText('キャラから描いてね', p.x, p.y + camY, '#ffe066', 18);
+    sfx.invalid(); return;
+  }
+  try { cvs.setPointerCapture(e.pointerId); } catch (_) {}
+  pointerId = e.pointerId; drawing = true; tickN = 0; tickD = 0;
+  path = [{ x: P.x, y: P.y - 16 }];
+  addPoint({ x: p.x, y: p.y + camY });
+  if (drawing) sfx.start();
+}, { passive: false });
+
+function addPoint(w) {
+  const last = path[path.length - 1];
+  const j = hitJelly(last, w);
+  if (j) { // クラゲに触れた → 線が消えて描き直し
+    path.push(w);
+    ghost = { pts: path, t: 0.5 };
+    j.flash = 0.35;
+    addText('ビリッ！', j.x, j.y - 26, '#ff9ee6', 22);
+    burst(j.x, j.y, 10, ['#ffffff', '#ffb3ec', '#fff59e'], 140, 0, [1.5, 3], [0.2, 0.4]);
+    sfx.zap(); breakCombo();
+    drawing = false; path = null; pointerId = null;
+    return;
+  }
+  path.push(w);
+}
+
+cvs.addEventListener('pointermove', e => {
+  if (!drawing || e.pointerId !== pointerId) return;
+  e.preventDefault();
+  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+  for (const ev of (evs.length ? evs : [e])) {
+    if (!drawing) break;
+    const p = toL(ev); const w = { x: p.x, y: p.y + camY };
+    const last = path[path.length - 1], d = dist(last, w);
+    if (d >= 4) { addPoint(w); tickD += d; if (tickD > 28) { tickD = 0; sfx.tick(tickN++); } }
+  }
+}, { passive: false });
+
+function endPointer(e) {
+  if (!drawing || e.pointerId !== pointerId) return;
+  drawing = false; pointerId = null;
+  if (state !== 'play') { path = null; return; }
+  finishLine();
+}
+cvs.addEventListener('pointerup', endPointer);
+cvs.addEventListener('pointercancel', endPointer);
+document.addEventListener('touchend', () => audioInit(), { passive: true });
+
+function finishLine() {
+  const pts = path; path = null;
+  const hit = findTarget(pts);
+  if (!hit) {
+    ghost = { pts, t: 0.6 };
+    const e = pts[pts.length - 1];
+    addText('とどいてない！', e.x, e.y, '#ff6b6b', 20);
+    sfx.invalid(); breakCombo(); return;
+  }
+  const cp = pts.slice(0, hit.idx + 1);
+  const L = polyLen(cp), D = Math.max(1, dist(cp[0], cp[cp.length - 1]));
+  const ratio = L / D;
+  // 長い・曲がっているほど遅い
+  const dur = (L / CONFIG.climb.speed) * (1 + CONFIG.climb.curvePenalty * (ratio - 1)) + 0.12;
+  climb = { pts: cp, L, s: 0, speed: L / dur, plat: hit.plat };
+  sfx.climb();
+  if (reachN() === 1) sfx.roll(dur);   // 自己ベスト更新がかかった1段だけドラムロール
+  if (ratio < 1.06) addText('まっすぐ！', P.x, P.y - 46, '#7dffcf', 15);
+  else if (ratio > 1.5) addText('くねくね…', P.x, P.y - 46, '#ffb36b', 15);
+}
+
+/* ========== 演出ヘルパ ========== */
+function addText(s, x, y, col, size) { texts.push({ s, x, y, col, size, life: 1.1, max: 1.1 }); }
+function burst(x, y, n, cols, sp = 160, g = 500, r = [2, 4], life = [0.4, 0.9]) {
+  for (let i = 0; i < n; i++) {
+    const a = rnd(0, Math.PI * 2), v = rnd(sp * 0.3, sp), l = rnd(life[0], life[1]);
+    parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - sp * 0.3, g, r: rnd(r[0], r[1]),
+      col: cols[i % cols.length], life: l, max: l, rot: rnd(0, 6), vr: rnd(-8, 8) });
+  }
+}
+function confetti(n) {
+  for (let i = 0; i < n; i++) {
+    parts.push({ conf: true, x: rnd(0, LW), y: camY - rnd(5, 120), vx: rnd(-30, 30), vy: rnd(60, 160), g: 40, w: rnd(5, 9), h: rnd(3, 6),
+      col: ['#ff5e7e', '#ffd84a', '#5ee0ff', '#7dff9b', '#c38bff'][i % 5], rot: rnd(0, 6), vr: rnd(-6, 6), life: 3.5, max: 3.5 });
+  }
+}
+function flash(tier, a) { fx.flash = Math.max(fx.flash, a); fx.flashCol = TIER_RGB[tier]; }
+function cutin(text, sub, tier, dur = 1.6) {
+  fx.cutin = { text, sub, tier, t: 0, dur };
+  flash(tier, 0.12 + 0.05 * tier);
+  fx.zoom = Math.max(fx.zoom, 0.02);
+  shake = Math.max(shake, 3);
+  sfx.cutin(tier);
+}
+function starBurst(x, y, n, tier) {
+  const cols = tier >= 4 ? ['#ff5e7e', '#ffd84a', '#5ee0ff', '#7dff9b', '#c38bff'] : [TIER_COL[tier], '#ffffff', '#fff6b0'];
+  for (let i = 0; i < n; i++) {
+    const a = rnd(0, Math.PI * 2), v = rnd(80, 200 + tier * 40), l = rnd(0.5, 0.9);
+    parts.push({ star: true, x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 60, g: 260, r: rnd(3, 6 + tier),
+      col: cols[i % cols.length], life: l, max: l, rot: rnd(0, 6), vr: rnd(-8, 8) });
+  }
+}
+// 自己ベストを超えるまであと何段か(ベスト目前の判定)
+function reachN() { if (!runBest || recordFx || START) return 0; const n = runBest + 1 - cur; return n >= 1 && n <= 3 ? n : 0; }
+function breakCombo() {
+  if (combo >= 3) { addText(`${combo} COMBO 終了…`, P.x, P.y - 60, '#b9c4d6', 16); sfx.comboBreak(); }
+  combo = 0;
+}
+
+/* ========== 進行 ========== */
+function land(pl) {
+  P.x = clamp(P.x, pl.x - pl.w / 2 + 10, pl.x + pl.w / 2 - 10);
+  P.y = pl.y;
+  if (pl.danger) {
+    // ハズレ: 登り切った瞬間に足場が崩れてアウト
+    pl.broken = true;
+    die('fall');
+    P.vy = -170; shake = 9;
+    sfx.crack();
+    for (let k = 0; k < 2; k++) {
+      parts.push({ chunk: true, x: pl.x + (k ? 22 : -22), y: pl.y + PH / 2, vx: k ? 70 : -70, vy: -120,
+        g: 1300, w: pl.w / 2, h: PH, rot: 0, vr: k ? 3 : -3, life: 2, max: 2 });
+    }
+    burst(pl.x, pl.y + PH / 2, 14, ['#7a5a3c', '#a07a52', '#4b3522'], 180, 900);
+    addText('ハズレ！', pl.x, pl.y - 40, '#ff8a8a', 26);
+    return;
+  }
+  cur++;
+  combo++; maxCombo = Math.max(maxCombo, combo);
+  const tier = tierOf(combo);
+  sfx.land(); sfx.success(combo);
+  burst(P.x, P.y, 8, ['#e9e2cf', '#b8ad94'], 90, 300, [1.5, 3], [0.3, 0.5]);
+  // 毎回の正解は控えめに: 正解音(コンボで音程が上がる)と小さな星だけ
+  starBurst(P.x, P.y - 16, 5 + tier, tier);
+
+  // 大きな演出(カットイン)は「自己ベスト更新」「エリア到達」「ベストまであと1段」の3つだけ
+  let cut = null;
+  if (cur > best && !START) {   // ?start= で始めた確認プレイは記録しない
+    best = cur; saveBest(); newRecord = true;
+    if (runBest > 0 && !recordFx) {
+      recordFx = true; confetti(100);
+      cut = ['自己ベスト更新!!', `${runBest}段を突破！`, 4, 1.8];
+    }
+  }
+  const z = zoneOf(cur);
+  const zoneChanged = z !== bgTo;
+  if (zoneChanged) { bgFrom = bgTo; bgTo = z; bgT = 0; }
+  const n = reachN();
+  if (!cut && zoneChanged) cut = [`${ZONES[z].name}エリア突入!!`, `${cur}段 到達`, 3, 1.4];
+  if (!cut && n === 1) cut = ['ラスト1段!!', '次で自己ベスト更新', 3, 1.2];
+  if (cut) cutin(...cut);
+  // 小さな演出(文字と音だけ。画面は止めない)
+  else if (stage.minGap < 45) addText('ギリギリ!', P.x, P.y - 54, '#ff8a8a', 18);
+  else if (combo % 10 === 0) { addText(`${combo} COMBO!`, P.x, P.y - 54, TIER_COL[Math.min(tier, 3)], 22); kyuin(0.35, 0.06, 2400); }
+  past.push(stage);
+  if (past.length > 4) past.shift();
+  stage = makeStage(cur + 1);
+  camTarget = P.y - LH * ANCHOR;
+}
+
+function die(kind) {
+  state = 'dying'; stateT = 0; deathKind = kind; lastResult = cur;
+  climb = null; drawing = false; path = null; shark.jump = null;
+  if (kind !== 'fall') startLeap();
+}
+
+function startLeap() {
+  shark.leap = { t: 0, x: clamp(P.x, 70, LW - 70), y0: water, ty: Math.min(P.y - 16, water - 85), bit: false };
+  sfx.splash();
+  burst(P.x, water, 22, ['#bfefff', '#7fd3ff', '#ffffff'], 260, 700, [2, 4.5], [0.5, 1]);
+}
+
+// サメのジャンプ: 泡の予兆 → 水面から飛び上がって噛みつく
+function updSharkJump(dt) {
+  const S = CONFIG.shark, sp = sharkParams(cur);
+  const J = shark.jump;
+  if (!J) {
+    shark.jumpCD -= dt;
+    if (shark.jumpCD <= 0) shark.jump = { phase: 'warn', t: 0, x: clamp(P.x, 60, LW - 60), warn: sp.warn, h: sp.height };
+    return;
+  }
+  J.t += dt;
+  if (J.phase === 'warn') {
+    shark.bubT -= dt;
+    if (shark.bubT <= 0) {
+      shark.bubT = 0.09; sfx.bubble();
+      parts.push({ x: J.x + rnd(-34, 34), y: water - 2, vx: rnd(-10, 10), vy: rnd(-90, -40), g: 120, r: rnd(2, 4.5),
+        col: 'rgba(225,250,255,0.9)', life: 0.45, max: 0.45, rot: 0, vr: 0, bub: true });
+    }
+    if (J.t >= J.warn) {
+      J.phase = 'jump'; J.t = 0; sfx.jump();
+      burst(J.x, water, 16, ['#bfefff', '#7fd3ff', '#ffffff'], 220, 700, [2, 4], [0.4, 0.8]);
+    }
+  } else {
+    const k = J.t / S.jumpTime;
+    if (k >= 1) {
+      if (J.near) { // 紙一重で回避
+        addText('回避!', P.x, P.y - 60, '#5dff8a', 20); sfx.dodge();
+      }
+      shark.jump = null; shark.jumpCD = sp.interval;
+      noise(0.3, 0.3, 900);
+      burst(J.x, water, 10, ['#bfefff', '#ffffff'], 150, 600, [2, 3.5], [0.3, 0.6]);
+      return;
+    }
+    const top = water - J.h * 4 * k * (1 - k);
+    if (k > 0.12 && k < 0.88 && P.y >= top - 4 && Math.abs(P.x - J.x) < S.reachX) die('shark');
+    else if (Math.abs(P.x - J.x) < S.reachX && top - P.y < 40) J.near = true;
+  }
+}
+
+function update(dt) {
+  time += dt; stateT += dt;
+  if (shake > 0) shake = Math.max(0, shake - dt * 30);
+  camY += (camTarget - camY) * Math.min(1, dt * 6);
+  if (bgT < 1) bgT = Math.min(1, bgT + dt / 1.5);
+
+  if (state === 'play' && fx.cutin) {
+    // カットイン中は水・サメ・シャッフルを止める(演出がプレイの邪魔をしないように)
+  } else if (state === 'play') {
+    // 水位上昇: 段数で加速(上限つき)。離れすぎたら追い上げ
+    const W = CONFIG.water, gap = water - P.y;
+    let v = waterSpeed(cur);
+    if (gap > W.catchupGap) v *= 1 + (gap - W.catchupGap) / W.catchupK;
+    water -= v * dt;
+
+    updStage(dt);
+    stage.minGap = Math.min(stage.minGap, water - P.y);
+    if (climb) {
+      climb.s += climb.speed * dt;
+      if (climb.s >= climb.L) { const pl = climb.plat; climb = null; land(pl); }
+      else { const pt = pointAt(climb.pts, climb.s); P.x = pt.x; P.y = pt.y + 16; }
+    }
+    if (state === 'play') updSharkJump(dt);
+    if (state === 'play' && water <= P.y) die('water');   // 水がキャラに届いた
+    const c = closeness();
+    if (state === 'play' && c > 0.45) { hb -= dt; if (hb <= 0) { sfx.heart(c); hb = 0.95 - 0.55 * c; } }
+  } else if (state === 'dying') {
+    if (deathKind === 'fall' && !shark.leap) {
+      P.vy += 1500 * dt; P.y += P.vy * dt;
+      camTarget = Math.max(camTarget, P.y - LH * 0.55);
+      if (P.y >= water - 6) startLeap();
+    }
+    if (shark.leap) {
+      const L = shark.leap; L.t += dt;
+      if (!L.bit && L.t >= 0.28) {
+        L.bit = true; P.vis = false; shake = 15; sfx.chomp(); sfx.lose();
+        addText('ガブッ！', L.x, L.ty - 60, '#ffffff', 40);
+        burst(L.x, L.ty, 18, ['#ffffff', '#ffd6d6', '#9fdcff'], 220, 600);
+      }
+      if (L.t > 1.35) {
+        state = 'over'; stateT = 0;
+        if (newRecord) { fanfare(); sparkle(12, 0.3); confetti(60); flash(3, 0.35); }
+      }
+    }
+  } else if (state === 'title') {
+    water = P.y + CONFIG.water.startGap + Math.sin(time * 0.8) * 10;
+  }
+
+  // サメ(通常時の見た目: 近いほど顔を出して口を開ける)
+  if (state === 'play' || state === 'title') {
+    const c = state === 'play' ? closeness() : 0;
+    shark.x = lerp(shark.x, P.x, Math.min(1, dt * (0.8 + 2.5 * c)));
+    shark.finPh += dt * (1.2 + 2 * c);
+    if (shark.snap > 0) shark.snap -= dt;
+    shark.snapCD -= dt;
+    if (state === 'play' && !shark.jump && shark.snapCD <= 0 && c > 0.3) {
+      shark.snap = 0.42; shark.snapCD = 2.6 - 1.7 * c + rnd(0, 0.4);
+      sfx.snap();
+    }
+  }
+
+  for (const p of parts) {
+    p.vy += p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr * dt; p.life -= dt;
+    if (p.conf) p.vx += Math.sin(time * 3 + p.rot) * 20 * dt;
+  }
+  parts = parts.filter(p => p.life > 0);
+  for (const t of texts) { t.life -= dt; t.y -= 30 * dt; }
+  texts = texts.filter(t => t.life > 0);
+  if (ghost) { ghost.t -= dt; if (ghost.t <= 0) ghost = null; }
+}
+
+/* ========== 描画 ========== */
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function txt(s, x, y, size, col = '#fff', align = 'center', stroke = 'rgba(0,0,0,.65)') {
+  ctx.font = `900 ${size}px ${FONT}`;
+  ctx.textAlign = align; ctx.textBaseline = 'middle';
+  if (stroke) { ctx.lineWidth = Math.max(3, size * 0.2); ctx.strokeStyle = stroke; ctx.lineJoin = 'round'; ctx.strokeText(s, x, y); }
+  ctx.fillStyle = col; ctx.fillText(s, x, y);
+}
+
+function drawZone(zi, alpha) {
+  const Z = ZONES[zi];
+  ctx.globalAlpha = alpha;
+  const g = ctx.createLinearGradient(0, 0, 0, LH);
+  g.addColorStop(0, mixc(Z.top, Z.top, 0)); g.addColorStop(1, mixc(Z.bot, Z.bot, 0));
+  ctx.fillStyle = g; ctx.fillRect(0, 0, LW, LH);
+  const par = -camY;
+  if (Z.deco === 'sea') {
+    for (const s of stars.slice(0, 30)) {
+      const y = ((s.y * LH + par * 0.05) % LH + LH) % LH;
+      ctx.fillStyle = `rgba(207,227,255,${(0.3 + 0.3 * Math.sin(time * 2 + s.p)) * alpha})`;
+      ctx.beginPath(); ctx.arc(s.x, y, s.r, 0, 7); ctx.fill();
+    }
+    const rg = ctx.createRadialGradient(320, 110, 10, 320, 110, 90);
+    rg.addColorStop(0, 'rgba(255,248,220,0.5)'); rg.addColorStop(1, 'rgba(255,248,220,0)');
+    ctx.fillStyle = rg; ctx.fillRect(220, 10, 200, 200);
+    ctx.fillStyle = '#fff6d8'; ctx.beginPath(); ctx.arc(320, 110, 26, 0, 7); ctx.fill();
+  } else if (Z.deco === 'rock') {
+    for (const side of [0, 1]) {
+      ctx.fillStyle = side ? 'rgba(40,26,20,0.85)' : 'rgba(52,34,26,0.85)';
+      ctx.beginPath();
+      const x0 = side ? LW : 0, dir = side ? -1 : 1;
+      ctx.moveTo(x0, -10);
+      for (let y = -10; y <= LH + 20; y += 20) {
+        const wy = y - par * 0.45;
+        const w = 34 + 18 * Math.sin(wy * 0.021 + side * 2) + 12 * Math.sin(wy * 0.067 + side);
+        ctx.lineTo(x0 + dir * w, y);
+      }
+      ctx.lineTo(x0, LH + 20); ctx.closePath(); ctx.fill();
+    }
+  } else if (Z.deco === 'sky') {
+    for (const c of clouds) {
+      const x = ((c.x + time * c.v) % (LW + 160) + LW + 160) % (LW + 160) - 80;
+      const y = ((c.y * (LH + 200) + par * 0.3) % (LH + 200) + LH + 200) % (LH + 200) - 100;
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.beginPath();
+      ctx.ellipse(x, y, 44 * c.s, 16 * c.s, 0, 0, 7);
+      ctx.ellipse(x - 24 * c.s, y + 4, 26 * c.s, 12 * c.s, 0, 0, 7);
+      ctx.ellipse(x + 20 * c.s, y - 8 * c.s, 28 * c.s, 16 * c.s, 0, 0, 7);
+      ctx.fill();
+    }
+  } else {
+    if (Z.deco === 'galaxy') {
+      for (const [nx, ny, col] of [[110, 0.3, '255,80,200'], [300, 0.7, '120,90,255']]) {
+        const yy = ((ny * LH + par * 0.08) % LH + LH) % LH;
+        const ng = ctx.createRadialGradient(nx, yy, 5, nx, yy, 170);
+        ng.addColorStop(0, `rgba(${col},0.35)`); ng.addColorStop(1, `rgba(${col},0)`);
+        ctx.fillStyle = ng; ctx.fillRect(0, 0, LW, LH);
+      }
+    }
+    for (const s of stars) {
+      const y = ((s.y * LH + par * 0.12) % LH + LH) % LH;
+      ctx.fillStyle = `rgba(235,240,255,${(0.45 + 0.45 * Math.sin(time * 2.5 + s.p)) * alpha})`;
+      ctx.beginPath(); ctx.arc(s.x, y, s.r, 0, 7); ctx.fill();
+    }
+    if (Z.deco === 'space') {
+      const py = ((0.25 * LH + par * 0.06) % (LH + 200) + LH + 200) % (LH + 200) - 100;
+      ctx.fillStyle = '#d98a4e'; ctx.beginPath(); ctx.arc(300, py, 34, 0, 7); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,220,170,0.8)'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.ellipse(300, py, 58, 14, -0.3, 0, 7); ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawBG() {
+  if (bgT < 1) { drawZone(bgFrom, 1); drawZone(bgTo, easeOut(bgT)); }
+  else drawZone(bgTo, 1);
+  // 塔の壁(パララックスで登っている感)
+  ctx.strokeStyle = 'rgba(150,180,230,0.07)'; ctx.lineWidth = 1;
+  const bh = 34, off = ((-camY * 0.55) % bh + bh) % bh;
+  for (let y = off - bh; y < LH + bh; y += bh) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(LW, y); ctx.stroke();
+    const shift = (Math.floor((y - off + camY * 0.55) / bh) & 1) ? 0 : 33;
+    for (let x = shift; x < LW; x += 66) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + bh); ctx.stroke(); }
+  }
+  const sg = ctx.createLinearGradient(0, 0, 22, 0);
+  sg.addColorStop(0, 'rgba(0,0,0,0.45)'); sg.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sg; ctx.fillRect(0, 0, 22, LH);
+  ctx.save(); ctx.translate(LW, 0); ctx.scale(-1, 1); ctx.fillRect(0, 0, 22, LH); ctx.restore();
+}
+
+function drawGround() {
+  const sy = 0 - camY;
+  if (sy > LH + 20) return;
+  ctx.save(); ctx.translate(200, sy + PH / 2);
+  const g = ctx.createLinearGradient(0, -PH / 2, 0, 260);
+  g.addColorStop(0, '#5c6a7d'); g.addColorStop(1, '#1f2735');
+  ctx.fillStyle = g; rr(-160, -PH / 2, 320, 300, 10); ctx.fill();
+  ctx.fillStyle = '#8796a8'; rr(-160, -PH / 2, 320, 6, 3); ctx.fill();
+  ctx.restore();
+}
+
+function drawPlat(pl, glow, hover) {
+  const sx = pl.x, sy = pl.y - camY;
+  if (sy < -80 || sy > LH + 80) return;
+  const w = pl.w, h = PH;
+  ctx.save();
+  ctx.translate(sx, sy + PH / 2);
+  if (glow > 0) { ctx.shadowColor = `rgba(255,214,70,${glow.toFixed(3)})`; ctx.shadowBlur = 34 * glow; }
+  else if (hover) { ctx.shadowColor = '#ffffff'; ctx.shadowBlur = 16; }
+  const g = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
+  g.addColorStop(0, mixc([180, 136, 88], [255, 232, 130], glow)); g.addColorStop(1, mixc([110, 76, 44], [230, 170, 40], glow));
+  ctx.fillStyle = g; rr(-w / 2, -h / 2, w, h, 6); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(255,235,200,0.45)'; rr(-w / 2 + 3, -h / 2 + 2, w - 6, 3, 2); ctx.fill();
+  ctx.strokeStyle = hover ? '#ffffff' : glow > 0 ? mixc([59, 38, 20], [255, 250, 200], glow) : '#3b2614';
+  ctx.lineWidth = hover ? 3 : 2 + glow;
+  rr(-w / 2, -h / 2, w, h, 6); ctx.stroke();
+  ctx.strokeStyle = 'rgba(60,35,15,0.35)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(-w / 2 + 8, 2); ctx.lineTo(-6, 2); ctx.moveTo(8, -1); ctx.lineTo(w / 2 - 10, -1); ctx.stroke();
+  if (glow > 0.2) { // きらめき
+    ctx.fillStyle = `rgba(255,255,230,${glow.toFixed(3)})`;
+    for (let i = 0; i < 4; i++) {
+      const a = time * 3 + i * 1.6, rx = Math.cos(a) * (w / 2 + 6), ry = Math.sin(a * 1.3) * 16 - 6;
+      ctx.beginPath(); ctx.moveTo(rx, ry - 5); ctx.lineTo(rx + 1.6, ry); ctx.lineTo(rx, ry + 5); ctx.lineTo(rx - 1.6, ry); ctx.closePath(); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function drawPlatforms() {
+  drawGround();
+  past.forEach((s, i) => {
+    ctx.globalAlpha = i === past.length - 1 ? 1 : 0.5;
+    for (const pl of s.plats) if (!pl.broken) drawPlat(pl, 0, false);
+  });
+  ctx.globalAlpha = 1;
+  if (!stage) return;
+  const hoverPl = (drawing && path) ? (findTarget(path) || {}).plat : null;
+  let glow = 0;
+  if (stage.phase === 'reveal') glow = clamp(Math.min(stage.t / 0.12, (stage.p.reveal - stage.t) / 0.2, 1), 0, 1);
+  for (const pl of stage.plats) {
+    if (pl.broken) continue;
+    drawPlat(pl, pl.danger ? 0 : glow, pl === hoverPl);
+  }
+}
+
+function drawJelly(j) {
+  const x = j.x, y = j.y - camY, r = CONFIG.jelly.radius;
+  if (y < -40 || y > LH + 40) return;
+  const pul = Math.sin(time * 4 + j.ph);
+  ctx.save(); ctx.translate(x, y);
+  ctx.shadowColor = j.flash > 0 ? 'rgba(255,255,160,1)' : 'rgba(255,110,220,0.9)';
+  ctx.shadowBlur = j.flash > 0 ? 26 : 14;
+  ctx.strokeStyle = 'rgba(255,175,235,0.85)'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
+  for (let i = -2; i <= 2; i++) {
+    ctx.beginPath(); ctx.moveTo(i * 5, 3);
+    for (let s = 1; s <= 4; s++) ctx.lineTo(i * 5 + Math.sin(time * 6 + s + i + j.ph) * 3, 3 + s * 5.5);
+    ctx.stroke();
+  }
+  ctx.fillStyle = j.flash > 0 ? '#fffbe0' : 'rgba(255,120,210,0.9)';
+  ctx.beginPath();
+  ctx.ellipse(0, 2, r * (1 + 0.07 * pul), r * (0.85 - 0.05 * pul), 0, Math.PI, 0);
+  ctx.quadraticCurveTo(0, 8, -r * (1 + 0.07 * pul), 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.beginPath(); ctx.ellipse(-5, -6, 5, 3, -0.4, 0, 7); ctx.fill();
+  ctx.fillStyle = '#5a1048';
+  ctx.beginPath(); ctx.arc(-5, -1, 1.8, 0, 7); ctx.arc(5, -1, 1.8, 0, 7); ctx.fill();
+  if (Math.sin(time * 9 + j.ph) > 0.7 || j.flash > 0) { // 電気
+    ctx.strokeStyle = '#fff59e'; ctx.lineWidth = 1.6;
+    const a = time * 7 + j.ph;
+    ctx.beginPath(); ctx.moveTo(Math.cos(a) * 20, Math.sin(a) * 12); ctx.lineTo(Math.cos(a) * 26 + 3, Math.sin(a) * 16); ctx.lineTo(Math.cos(a) * 30, Math.sin(a) * 20 + 3); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function strokePath(pts, col, w, from) {
+  if (!pts || pts.length < 2) return;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const [c, lw] of [['rgba(0,0,0,0.45)', w + 4], [col, w]]) {
+    ctx.strokeStyle = c; ctx.lineWidth = lw;
+    ctx.beginPath();
+    const s = from || pts[0];
+    ctx.moveTo(s.x, s.y - camY);
+    for (let i = from ? from.i : 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y - camY);
+    ctx.stroke();
+  }
+}
+
+function drawLines() {
+  if (ghost) { ctx.globalAlpha = clamp(ghost.t / 0.5, 0, 1); strokePath(ghost.pts, '#ff6b6b', 5); ctx.globalAlpha = 1; }
+  if (drawing && path) {
+    const ok = !!findTarget(path);
+    strokePath(path, ok ? '#7dffb0' : '#ffffff', 5);
+    const e = path[path.length - 1];
+    ctx.fillStyle = ok ? '#7dffb0' : '#ffffff';
+    ctx.beginPath(); ctx.arc(e.x, e.y - camY, 7, 0, 7); ctx.fill();
+  }
+  if (climb) {
+    const pt = pointAt(climb.pts, climb.s);
+    strokePath(climb.pts, '#ffe9a8', 4, pt);
+  }
+}
+
+function drawPlayerAt(x, y, c, hop) {
+  ctx.save(); ctx.translate(x, y - hop);
+  const jit = c > 0.6 ? Math.sin(time * 60) * 1.2 * (c - 0.6) * 2.5 : 0;
+  ctx.translate(jit, 0);
+  const climbing = !!climb;
+  const sw = climbing ? Math.sin(time * 28) : 0;
+  ctx.strokeStyle = '#3a220c'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-6, -6); ctx.lineTo(-7 - sw * 3, 0); ctx.moveTo(6, -6); ctx.lineTo(7 + sw * 3, 0); ctx.stroke();
+  ctx.beginPath();
+  if (climbing) { ctx.moveTo(-12, -20); ctx.lineTo(-16, -34 - sw * 5); ctx.moveTo(12, -20); ctx.lineTo(16, -34 + sw * 5); }
+  else { const up = c > 0.55 ? -12 : 0; ctx.moveTo(-12, -18); ctx.lineTo(-19, -10 + up); ctx.moveTo(12, -18); ctx.lineTo(19, -10 + up); }
+  ctx.stroke();
+  ctx.fillStyle = '#ffbe3d'; ctx.strokeStyle = '#3a220c'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(0, -19, 15, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#e8423c'; ctx.fillRect(-14, -30, 28, 5);
+  ctx.beginPath(); ctx.moveTo(13, -28); ctx.lineTo(22, -33 + Math.sin(time * 12) * 2); ctx.lineTo(21, -25); ctx.fill();
+  const look = climbing ? -2 : -1;
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(-5, -20, 4.2, 0, 7); ctx.arc(5, -20, 4.2, 0, 7); ctx.fill();
+  ctx.fillStyle = '#1b1b1b';
+  ctx.beginPath(); ctx.arc(-5, -20 + look, 2.2, 0, 7); ctx.arc(5, -20 + look, 2.2, 0, 7); ctx.fill();
+  if (c > 0.55) { ctx.fillStyle = '#5a1a10'; ctx.beginPath(); ctx.ellipse(0, -10, 3.5, 4.5, 0, 0, 7); ctx.fill(); }
+  else { ctx.strokeStyle = '#3a220c'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, -13, 4, 0.2, Math.PI - 0.2); ctx.stroke(); }
+  if (c > 0.4) {
+    ctx.fillStyle = '#8fd8ff';
+    const sy = -30 + ((time * 40) % 14);
+    ctx.beginPath(); ctx.moveTo(-17, sy - 5); ctx.quadraticCurveTo(-21, sy + 2, -17, sy + 3); ctx.quadraticCurveTo(-13, sy + 2, -17, sy - 5); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawPlayer() {
+  if (!P.vis || (shark.leap && shark.leap.t >= 0.15)) return;
+  drawPlayerAt(P.x, P.y - camY, state === 'play' ? closeness() : 0, 0);
+}
+
+// 正面から見たサメ。inner() は口の中に描くもの(食べられる瞬間のキャラ)
+function drawShark(cx, cy, sz, open, angry, inner) {
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(sz, sz);
+  ctx.fillStyle = '#3d5368';
+  ctx.beginPath(); ctx.moveTo(0, -100); ctx.lineTo(-16, -50); ctx.lineTo(16, -50); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-40, 20); ctx.lineTo(-78, 58); ctx.lineTo(-34, 46); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(40, 20); ctx.lineTo(78, 58); ctx.lineTo(34, 46); ctx.closePath(); ctx.fill();
+  const g = ctx.createLinearGradient(0, -62, 0, 62);
+  g.addColorStop(0, '#7891a9'); g.addColorStop(1, '#4a6178');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(0, 0, 52, 64, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#dfe8ee'; ctx.beginPath(); ctx.ellipse(0, 26, 38, 38, 0, 0, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(30,45,60,0.6)'; ctx.lineWidth = 2;
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath(); ctx.moveTo(-44 + i * 4, -2 + i * 9); ctx.lineTo(-38 + i * 4, 6 + i * 9); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(44 - i * 4, -2 + i * 9); ctx.lineTo(38 - i * 4, 6 + i * 9); ctx.stroke();
+  }
+  const mry = 3 + 34 * open, my = 18;
+  ctx.fillStyle = '#4e0b17'; ctx.beginPath(); ctx.ellipse(0, my, 34, mry, 0, 0, 7); ctx.fill();
+  if (open > 0.2) { ctx.fillStyle = '#a3283a'; ctx.beginPath(); ctx.ellipse(0, my + mry * 0.55, 20, mry * 0.35, 0, 0, 7); ctx.fill(); }
+  if (inner) { ctx.save(); ctx.beginPath(); ctx.ellipse(0, my, 34, mry, 0, 0, 7); ctx.clip(); inner(); ctx.restore(); }
+  ctx.fillStyle = '#ffffff';
+  const n = 8;
+  for (let k = 0; k < n; k++) {
+    const th = Math.PI + 0.3 + (Math.PI - 0.6) * (k / (n - 1));
+    const x = 34 * Math.cos(th), y = my + mry * Math.sin(th);
+    ctx.beginPath(); ctx.moveTo(x - 4.5, y - 1); ctx.lineTo(x + 4.5, y - 1); ctx.lineTo(x * 0.92, y + 10); ctx.closePath(); ctx.fill();
+    const th2 = 0.3 + (Math.PI - 0.6) * (k / (n - 1));
+    const x2 = 34 * Math.cos(th2), y2 = my + mry * Math.sin(th2);
+    ctx.beginPath(); ctx.moveTo(x2 - 4.5, y2 + 1); ctx.lineTo(x2 + 4.5, y2 + 1); ctx.lineTo(x2 * 0.92, y2 - 10); ctx.closePath(); ctx.fill();
+  }
+  for (const s of [-1, 1]) {
+    ctx.fillStyle = '#0d0f14'; ctx.beginPath(); ctx.arc(s * 31, -24, 7, 0, 7); ctx.fill();
+    ctx.fillStyle = angry > 0.6 ? '#ff4a4a' : '#ffffff';
+    ctx.beginPath(); ctx.arc(s * 29, -26, 2.2, 0, 7); ctx.fill();
+    if (angry > 0.35) {
+      ctx.strokeStyle = '#26384a'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(s * 42, -38); ctx.lineTo(s * 20, -32 + 4 * angry); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+// 食べられる瞬間: 水面から飛び出して丸のみ(水より手前に描く)
+function drawLeap() {
+  if (!shark.leap) return;
+  const L = shark.leap, t = L.t, SZ = 1.55;
+  const sy0 = L.y0 - camY + 150, ty = L.ty - camY - 18 * SZ;
+  let cy;
+  if (t < 0.22) cy = lerp(sy0, ty, easeOut(t / 0.22));
+  else if (t < 0.65) cy = ty + Math.sin((t - 0.22) * 30) * 2;
+  else cy = lerp(ty, sy0 + 80, easeOut((t - 0.65) / 0.6));
+  const open = t < 0.22 ? 1 : t < 0.3 ? 1 - (t - 0.22) / 0.08 : 0;
+  drawShark(L.x, cy, SZ, open, 1, (!L.bit && t >= 0.15) ? () => {
+    ctx.save(); ctx.translate(0, 18); ctx.scale(1 / SZ, 1 / SZ); drawPlayerAt(0, 16, 1, 0); ctx.restore();
+  } : null);
+}
+
+// 定期ジャンプ中のサメ(水より奥に描き、下半分は水に沈む)
+function drawSharkJump() {
+  const J = shark.jump;
+  if (!J || J.phase !== 'jump') return;
+  const k = J.t / CONFIG.shark.jumpTime, SZ = 1.1;
+  const top = water - J.h * 4 * k * (1 - k);   // 背びれの先 = 噛みつきが届く高さ(見た目と判定を一致させる)
+  const cy = top - camY + 100 * SZ;
+  const open = k < 0.42 ? 1 : k < 0.55 ? 1 - (k - 0.42) / 0.13 : 0.15;
+  drawShark(J.x, cy, SZ, open, 1);
+}
+function drawJumpWarn() {
+  const J = shark.jump;
+  if (!J || J.phase !== 'warn') return;
+  const wy = water - camY, k = J.t / J.warn;
+  ctx.save();
+  ctx.globalAlpha = 0.5 + 0.5 * k;
+  ctx.fillStyle = 'rgba(230,250,255,0.85)';
+  ctx.beginPath(); ctx.ellipse(J.x, wy + 2, 30 + 20 * k, 6 + 3 * k, 0, 0, 7); ctx.fill();
+  for (let i = 0; i < 9; i++) {
+    const bx = J.x + Math.sin(i * 2.3 + time * 5) * (24 + 14 * k), by = wy - 2 - Math.abs(Math.sin(time * 12 + i)) * (6 + 8 * k);
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(bx, by, 2 + (i % 3) * 1.5, 0, 7); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawSharkAll() {
+  const wy = water - camY;
+  if (shark.leap || state === 'dying' || state === 'over') return;
+  if (shark.jump && shark.jump.phase === 'jump') return;
+  if (wy > LH + 140) return;
+  const c = state === 'play' ? closeness() : 0;
+  if (c < 0.35) {
+    const fx = shark.x + Math.sin(shark.finPh) * 70;
+    ctx.globalAlpha = 1 - c / 0.35;
+    ctx.fillStyle = '#2f4357';
+    ctx.beginPath(); ctx.moveTo(fx - 16, wy + 4); ctx.quadraticCurveTo(fx - 2, wy - 18, fx + 4 * Math.cos(shark.finPh), wy - 30);
+    ctx.lineTo(fx + 14, wy + 4); ctx.closePath(); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  let snapK = 0, snapOpen = 1;
+  if (shark.snap > 0) {
+    const p = 1 - shark.snap / 0.42;
+    snapK = Math.sin(Math.PI * p);
+    snapOpen = p < 0.5 ? 1 : p < 0.75 ? 0 : (p - 0.75) / 0.25;
+  }
+  const rise = -45 + 170 * c + snapK * 30 * c;
+  const sz = 0.7 + 0.45 * c;
+  const open = clamp(0.1 + 0.9 * c, 0, 1) * (shark.snap > 0 ? snapOpen : 1);
+  const cy = wy - rise + 64 * sz;
+  const side = P.x < LW / 2 ? 1 : -1;
+  const sx = shark.x + side * (80 * c - snapK * 35 * c);
+  drawShark(sx, cy, sz, open, c);
+}
+
+function drawWater() {
+  const wy = water - camY;
+  if (wy > LH + 20) return;
+  ctx.beginPath(); ctx.moveTo(0, LH + 10);
+  for (let x = 0; x <= LW; x += 10) ctx.lineTo(x, wy + Math.sin(x * 0.04 + time * 3) * 4 + Math.sin(x * 0.09 - time * 2.2) * 2);
+  ctx.lineTo(LW, LH + 10); ctx.closePath();
+  const g = ctx.createLinearGradient(0, wy, 0, Math.max(wy + 10, LH));
+  g.addColorStop(0, 'rgba(36,130,190,0.84)'); g.addColorStop(1, 'rgba(6,30,70,0.96)');
+  ctx.fillStyle = g; ctx.fill();
+  ctx.strokeStyle = 'rgba(190,240,255,0.85)'; ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  for (let x = 0; x <= LW; x += 10) {
+    const y = wy + Math.sin(x * 0.04 + time * 3) * 4 + Math.sin(x * 0.09 - time * 2.2) * 2;
+    x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(200,240,255,0.35)';
+  for (let i = 0; i < 12; i++) {
+    const bx = (i * 37 + Math.sin(time + i) * 10) % LW;
+    const by = wy + 20 + ((i * 53 - time * 30 * (1 + i % 3)) % 200 + 200) % 200;
+    if (by < LH) { ctx.beginPath(); ctx.arc(bx, by, 1.5 + (i % 3), 0, 7); ctx.fill(); }
+  }
+}
+
+function drawParts() {
+  for (const p of parts) {
+    const a = clamp(p.life / p.max, 0, 1);
+    ctx.globalAlpha = p.conf ? 1 : a;
+    ctx.fillStyle = p.col || '#7a5a3c';
+    if (p.chunk) {
+      ctx.save(); ctx.translate(p.x, p.y - camY); ctx.rotate(p.rot);
+      ctx.fillStyle = '#8a6440'; rr(-p.w / 2, -p.h / 2, p.w, p.h, 4); ctx.fill();
+      ctx.strokeStyle = '#3b2614'; ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
+    } else if (p.conf) {
+      ctx.save(); ctx.translate(p.x, p.y - camY); ctx.rotate(p.rot); ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); ctx.restore();
+    } else if (p.star) {
+      ctx.save(); ctx.translate(p.x, p.y - camY); ctx.rotate(p.rot);
+      const r = p.r * (0.6 + 0.4 * a);
+      ctx.beginPath(); ctx.moveTo(0, -r); ctx.lineTo(r * 0.28, -r * 0.28); ctx.lineTo(r, 0); ctx.lineTo(r * 0.28, r * 0.28);
+      ctx.lineTo(0, r); ctx.lineTo(-r * 0.28, r * 0.28); ctx.lineTo(-r, 0); ctx.lineTo(-r * 0.28, -r * 0.28); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    } else if (p.bub) {
+      ctx.strokeStyle = p.col; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(p.x, p.y - camY, p.r, 0, 7); ctx.stroke();
+    } else {
+      ctx.beginPath(); ctx.arc(p.x, p.y - camY, p.r, 0, 7); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawTexts() {
+  for (const t of texts) {
+    const k = t.life / t.max;
+    ctx.globalAlpha = clamp(k * 2, 0, 1);
+    const pop = 1 + Math.max(0, (k - 0.85)) * 3;
+    txt(t.s, t.x, t.y - camY, t.size * pop, t.col);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawVignette() {
+  if (state !== 'play') return;
+  const c = closeness();
+  if (c < 0.35) return;
+  const a = (c - 0.35) / 0.65 * (0.55 + 0.25 * Math.sin(time * (6 + 8 * c)));
+  const g = ctx.createRadialGradient(LW / 2, LH / 2, LH * 0.3, LW / 2, LH / 2, LH * 0.75);
+  g.addColorStop(0, 'rgba(255,0,30,0)'); g.addColorStop(1, `rgba(200,0,30,${a.toFixed(3)})`);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, LW, LH);
+}
+
+function drawHUD() {
+  if (state === 'title') return;
+  // 段数(大きく)
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'; rr(LW / 2 - 70, 10, 140, 82, 18); ctx.fill();
+  ctx.font = `900 46px ${FONT}`;
+  const nw = ctx.measureText(String(cur)).width;
+  txt(String(cur), LW / 2 - 9, 44, 46, '#ffffff', 'center', null);
+  txt('段', LW / 2 - 9 + nw / 2 + 13, 54, 18, '#ffffff', 'center', null);
+  txt(`BEST ${best}`, LW / 2, 78, 14, cur >= best && best > 0 ? '#ffe066' : 'rgba(255,255,255,0.8)', 'center', null);
+  // コンボ(左上): 色が 青→緑→赤→金→虹 と上がる
+  if (combo >= 2) {
+    const tr = tierOf(combo), pop = 1 + 0.06 * Math.sin(time * 10) * (tr >= 2 ? 1 : 0);
+    txt(String(combo), 22, 36, (28 + tr * 3) * pop, tr >= 4 ? rainbow(0, 0, 80, 0) : TIER_COL[tr], 'left');
+    txt('COMBO', 22, 64, 12, '#ffffff', 'left');
+  }
+  // ベストまでの残り段数(右上)
+  const rn = state === 'play' ? reachN() : 0;
+  if (rn) {
+    txt('ベストまで', LW - 14, 28, 12, '#ffffff', 'right');
+    const s2 = 1 + 0.08 * Math.sin(time * (rn === 1 ? 16 : 8));
+    txt(`あと${rn}`, LW - 14, 52, 22 * s2, rn === 1 ? gold(40, 64) : TIER_COL[4 - rn], 'right');
+  }
+  // フェーズ表示
+  if (state === 'play' && stage) {
+    let msg = '', col = '#ffe066';
+    if (stage.phase === 'wait' || stage.phase === 'reveal') msg = '光る足場をよく見て！';
+    else if (stage.phase === 'shuffle') { msg = `シャッフル中… ${stage.swapIdx + 1}/${stage.swaps.length}`; col = '#ffb36b'; }
+    else if (!climb && cur < 2) msg = 'キャラから光った足場へ線を描け！';
+    if (msg) { ctx.globalAlpha = 0.8 + 0.2 * Math.sin(time * 6); txt(msg, LW / 2, 114, 17, col); ctx.globalAlpha = 1; }
+    if (stage.p.breather && stage.phase !== 'ready') txt('息抜き段', LW / 2, 138, 13, '#7dffb0');
+  }
+}
+
+function rainbow(x0, y0, x1, y1, a = 1) {
+  const g = ctx.createLinearGradient(x0, y0, x1, y1);
+  for (let i = 0; i <= 6; i++) g.addColorStop(i / 6, `hsla(${(i * 60 + time * 240) % 360},100%,62%,${a})`);
+  return g;
+}
+function gold(y0, y1) {
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  g.addColorStop(0, '#fffbe0'); g.addColorStop(0.45, '#ffd23a'); g.addColorStop(0.55, '#ff9d00'); g.addColorStop(1, '#fff1a8');
+  return g;
+}
+const easeOutBack = t => { const c1 = 1.70158, c3 = c1 + 1; t = clamp(t, 0, 1); return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+
+function drawCutin() {
+  const C = fx.cutin;
+  if (!C) return;
+  const t = C.t, cy = LH * 0.3;
+  const inK = clamp(t / 0.2, 0, 1), outK = clamp((t - (C.dur - 0.25)) / 0.25, 0, 1);
+  ctx.save();
+  ctx.globalAlpha = 1 - outK;
+  // 回転する後光(赤以上)
+  if (C.tier >= 2) {
+    ctx.save(); ctx.translate(LW / 2, cy); ctx.rotate(time * 0.9);
+    ctx.fillStyle = C.tier >= 4 ? `hsla(${(time * 200) % 360},100%,60%,0.28)` : `rgba(${TIER_RGB[C.tier]},0.25)`;
+    for (let i = 0; i < 16; i++) {
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, 460, (i * 2) * Math.PI / 16, (i * 2 + 1) * Math.PI / 16); ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
+  // 帯
+  const bw = LW * easeOut(inK);
+  ctx.fillStyle = 'rgba(0,0,0,0.62)'; ctx.fillRect(LW / 2 - bw / 2, cy - 50, bw, 100);
+  ctx.fillStyle = C.tier >= 4 ? rainbow(0, 0, LW, 0) : TIER_COL[C.tier];
+  ctx.fillRect(LW / 2 - bw / 2, cy - 52, bw, 4); ctx.fillRect(LW / 2 - bw / 2, cy + 48, bw, 4);
+  // 文字: 大きく叩きつけてから横へ抜ける
+  const sc = lerp(2.6, 1, easeOutBack(inK)) * (1 + 0.04 * Math.sin(time * 18) * (C.tier >= 3 ? 1 : 0));
+  ctx.translate(LW / 2 + outK * LW, cy - 8);
+  ctx.font = `900 40px ${FONT}`;
+  const fit = Math.min(1, (LW - 30) / ctx.measureText(C.text).width);
+  ctx.scale(sc * fit, sc * fit);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  ctx.lineWidth = 10; ctx.strokeStyle = '#000'; ctx.strokeText(C.text, 0, 0);
+  ctx.lineWidth = 4; ctx.strokeStyle = C.tier >= 3 ? '#fff' : 'rgba(255,255,255,0.85)'; ctx.strokeText(C.text, 0, 0);
+  ctx.fillStyle = C.tier >= 4 ? rainbow(-150, 0, 150, 0) : C.tier === 3 ? gold(-20, 20) : TIER_COL[C.tier];
+  ctx.fillText(C.text, 0, 0);
+  ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * offX, dpr * offY);
+  ctx.globalAlpha = (1 - outK) * clamp((t - 0.12) / 0.15, 0, 1);
+  txt(C.sub, LW / 2, cy + 30, 15, '#ffffff');
+  ctx.restore();
+}
+
+function drawFxOverlay() {
+  // 虹の枠: 12コンボ以上 / 自己ベストまであと1段
+  if (state === 'play' && reachN() === 1) {
+    ctx.save();
+    ctx.lineWidth = 10; ctx.strokeStyle = rainbow(0, 0, LW, LH, 0.65 + 0.3 * Math.sin(time * 8));
+    ctx.strokeRect(5, 5, LW - 10, LH - 10);
+    ctx.restore();
+  }
+  if (fx.flash > 0) { ctx.fillStyle = `rgba(${fx.flashCol},${fx.flash.toFixed(3)})`; ctx.fillRect(0, 0, LW, LH); }
+}
+
+function overlayPanel(h) {
+  ctx.fillStyle = 'rgba(3,8,20,0.6)'; ctx.fillRect(0, 0, LW, LH);
+  ctx.fillStyle = 'rgba(15,30,60,0.92)'; rr(30, LH / 2 - h / 2, LW - 60, h, 22); ctx.fill();
+  ctx.strokeStyle = 'rgba(160,210,255,0.4)'; ctx.lineWidth = 2; ctx.stroke();
+}
+
+function drawOverlay() {
+  const blink = 0.6 + 0.4 * Math.sin(time * 5);
+  if (state === 'title') {
+    overlayPanel(440);
+    const top = LH / 2 - 220;
+    txt('SHARK CLIMB', LW / 2, top + 48, 22, '#7fd3ff', 'center', null);
+    txt('サメから逃げろ！', LW / 2, top + 86, 34, '#ffffff');
+    const lines = [
+      ['★', '光った足場を目で追え(入れ替わる)'],
+      ['✎', 'キャラから足場へ線を描いて登る'],
+      ['⚡', 'クラゲに線が触れたらやり直し'],
+      ['◎', '水面の泡 = サメが飛びかかる合図'],
+      ['↑', '水とサメから逃げて、どこまでも登れ'],
+    ];
+    lines.forEach((l, i) => {
+      txt(l[0], 60, top + 140 + i * 34, 18, '#ffe066', 'center', null);
+      txt(l[1], 80, top + 140 + i * 34, 15, '#e6f0ff', 'left', null);
+    });
+    txt('何段登れるか挑戦！', LW / 2, top + 330, 18, '#7dffb0', 'center', null);
+    ctx.globalAlpha = blink; txt('タップでスタート', LW / 2, top + 378, 24, '#ffffff'); ctx.globalAlpha = 1;
+    if (best) txt(`自己ベスト ${best}段`, LW / 2, top + 412, 14, '#ffe066', 'center', null);
+  } else if (state === 'over') {
+    overlayPanel(310);
+    const top = LH / 2 - 155;
+    const why = deathKind === 'fall' ? 'ハズレの足場だった…' : deathKind === 'shark' ? 'サメに飛びつかれた…' : '水に追いつかれた…';
+    txt('サメに食べられた…', LW / 2, top + 48, 26, '#ff8a8a');
+    txt(why, LW / 2, top + 80, 14, 'rgba(255,255,255,0.75)', 'center', null);
+    txt(`${lastResult}段`, LW / 2, top + 128, 48, '#ffffff', 'center', null);
+    if (newRecord) {
+      const s = 1 + 0.06 * Math.sin(time * 8);
+      txt('NEW RECORD!', LW / 2, top + 176, 24 * s, '#ffe066');
+    } else {
+      txt(`自己ベスト ${best}段`, LW / 2, top + 176, 18, '#ffe066', 'center', null);
+    }
+    if (maxCombo >= 2) txt(`最大 ${maxCombo} COMBO`, LW / 2, top + 206, 14, 'rgba(255,255,255,0.75)', 'center', null);
+    if (stateT > 0.45) { ctx.globalAlpha = blink; txt('タップでリトライ', LW / 2, top + 250, 24, '#ffffff'); ctx.globalAlpha = 1; }
+  }
+}
+
+function draw() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#050b16'; ctx.fillRect(0, 0, VW, VH);
+  ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * offX, dpr * offY);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, LW, LH); ctx.clip();
+  ctx.save();
+  if (shake > 0) ctx.translate(rnd(-shake, shake), rnd(-shake, shake));
+  if (fx.zoom > 0) { ctx.translate(LW / 2, LH * 0.55); ctx.scale(1 + fx.zoom, 1 + fx.zoom); ctx.translate(-LW / 2, -LH * 0.55); }
+  drawBG(); drawPlatforms();
+  if (stage && state === 'play') stage.jellies.forEach(drawJelly);
+  drawLines(); drawPlayer(); drawSharkAll(); drawSharkJump(); drawWater(); drawJumpWarn(); drawLeap(); drawParts(); drawTexts();
+  ctx.restore();
+  drawVignette(); drawFxOverlay(); drawHUD(); drawCutin(); drawOverlay();
+  ctx.restore();
+}
+
+/* ========== ループ ========== */
+let last = performance.now();
+const SLOW = parseFloat(new URLSearchParams(location.search).get('slow')) || 1; // 確認用: ?slow=0.2 でスロー再生
+function loop(now) {
+  const raw = Math.min(0.05, (now - last) / 1000) * SLOW; last = now;
+  // 演出のタイマーは実時間で進める
+  fx.flash = Math.max(0, fx.flash - raw * 2.2);
+  fx.zoom = Math.max(0, fx.zoom - raw * 0.18);
+  if (fx.cutin) { fx.cutin.t += raw; if (fx.cutin.t > fx.cutin.dur) fx.cutin = null; }
+  // ヒットストップ(一瞬止める) / スロー(ギリギリの瞬間)
+  let dt = raw;
+  if (fx.hitstop > 0) { fx.hitstop -= raw; dt = 0; }
+  else if (fx.slow > 0) { fx.slow -= raw; dt = raw * 0.35; }
+  update(dt); draw();
+  requestAnimationFrame(loop);
+}
+reset(false);
+requestAnimationFrame(loop);
+
+// 動作確認用(コンソールから参照可能)
+window.__game = {
+  get state() { return state; }, get cur() { return cur; }, get stage() { return stage; }, get P() { return P; },
+  get water() { return water; }, get camY() { return camY; }, get shark() { return shark; }, get best() { return best; },
+  toScreen: (x, y) => ({ x: x * scale + offX, y: (y - camY) * scale + offY }), CONFIG, stepParams, cutin, get combo() { return combo; },
+};
+})();
+</script>
+</body>
+</html>
