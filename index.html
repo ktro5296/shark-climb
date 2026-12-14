@@ -6,6 +6,34 @@
 <meta name="theme-color" content="#0b1830">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>シャーク・クライム</title>
+<!-- Google アナリティクス(GA4) ここから -->
+<script>
+(function () {
+  var GA_ID = 'G-XXXXXXXX'; // ← 取得した測定IDに置き換える
+  var GAME = 'shark-climb';      // どのゲームの記録か(game_name として送る)
+  var ready = /^G-[A-Z0-9]+$/.test(GA_ID) && GA_ID.indexOf('XXXX') < 0;
+  var debug = /[?&]ga_debug=1/.test(location.search); // URLに ?ga_debug=1 を付けると DebugView に出る
+  window.dataLayer = window.dataLayer || [];
+  window.gtag = function () { dataLayer.push(arguments); };
+  if (ready) {
+    var s = document.createElement('script');
+    s.async = true; s.src = 'https://www.googletagmanager.com/gtag/js?id=' + GA_ID;
+    document.head.appendChild(s);
+    gtag('js', new Date());
+    gtag('config', GA_ID, debug ? { debug_mode: true } : {});
+  }
+  // ゲーム内から ga4Event('game_start', {...}) のように呼ぶ。計測が失敗してもゲームは止めない
+  window.ga4Event = function (name, params) {
+    try {
+      var p = Object.assign({ game_name: GAME }, params || {});
+      if (debug) p.debug_mode = true;
+      if (debug || !ready) console.log('[GA4]', name, p);
+      if (ready) gtag('event', name, p);
+    } catch (e) {}
+  };
+})();
+</script>
+<!-- Google アナリティクス(GA4) ここまで -->
 <meta name="claude:search" content="縦画面のエンドレス・ハイパーカジュアルゲーム。光った安全な足場がカップ当てのようにシャッフルされるのを目で追い、クラゲを避けて指で線を描いて登る。迫る水と飛びかかるサメから逃げ、何段登れるかを競う。海・岩場・空・宇宙と背景が変わるCanvasゲーム。">
 <meta name="description" content="光った足場を目で追え。線を描いて登れ。サメが来る。スマホのブラウザですぐ遊べる縦画面ゲーム。">
 <meta property="og:type" content="website">
@@ -323,6 +351,7 @@ function makeJellies(p, nextY) {
 }
 
 const START = Math.max(0, parseInt(new URLSearchParams(location.search).get('start'), 10) || 0); // 確認用: ?start=12 で12段目から
+let playStartMs = 0; // GA4: プレイ秒数を測る
 function reset(go) {
   cur = START; P = { x: 200, y: -cur * GAP, vy: 0, vis: true };
   camY = camTarget = P.y - LH * ANCHOR;
@@ -335,6 +364,7 @@ function reset(go) {
   bgFrom = bgTo = zoneOf(cur); bgT = 1;
   stage = makeStage(cur + 1);
   state = go ? 'play' : 'title'; stateT = 0;
+  if (go) { playStartMs = performance.now(); ga4Event('game_start'); }
 }
 
 function updStage(dt) {
@@ -408,7 +438,7 @@ cvs.addEventListener('pointerdown', e => {
   e.preventDefault();
   audioInit();
   if (state === 'title') { reset(true); return; }
-  if (state === 'over') { if (stateT > 0.45) reset(true); return; }
+  if (state === 'over') { if (stateT > 0.45) { ga4Event('retry'); reset(true); } return; }
   if (state !== 'play' || climb || drawing) return;
   const p = toL(e);
   if (stage.phase !== 'ready') {
@@ -577,6 +607,8 @@ function land(pl) {
 
 function die(kind) {
   state = 'dying'; stateT = 0; deathKind = kind; lastResult = cur;
+  ga4Event('game_over', { score: cur, max_combo: maxCombo, cause: kind, play_seconds: Math.round((performance.now() - playStartMs) / 1000) });
+  if (newRecord && runBest > 0) ga4Event('best_update', { score: cur, previous_best: runBest });
   climb = null; drawing = false; path = null; shark.jump = null;
   if (kind !== 'fall') startLeap();
 }
